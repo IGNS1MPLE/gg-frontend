@@ -1,3 +1,4 @@
+import { methods, summarize } from '../utils/settlement';
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api';
@@ -31,7 +32,7 @@ export default function EveningReturns() {
   
   // Maps logId -> { returned_qty: 0, damaged_qty: 0 }
   const [returnsState, setReturnsState] = useState({});
-  const [cashCollected, setCashCollected] = useState('');
+  const [payments, setPayments] = useState({});
   const [remarks, setRemarks] = useState('');
 
   const fetchData = async () => {
@@ -81,6 +82,7 @@ export default function EveningReturns() {
     
     return {
       hawkerId: hId,
+      balance: hawkerObj.balance,
       hawkerName: hawkerObj.name,
       contactInfo: hawkerObj.contact_info,
       date,
@@ -113,7 +115,7 @@ export default function EveningReturns() {
       };
     });
     setReturnsState(initialReturns);
-    setCashCollected('');
+    setPayments({});
     setRemarks('');
   };
 
@@ -165,8 +167,7 @@ export default function EveningReturns() {
     });
   }
 
-  const actualCashNum = parseFloat(cashCollected) || 0;
-  const outstandingBalance = totalExpectedCash - actualCashNum;
+  const summary = summarize(selectedHawkerGroup, totalExpectedCash, payments);
 
   // Process Combined Return & Settlement
   const handleProcessHawkerSettlement = async (e) => {
@@ -184,35 +185,15 @@ export default function EveningReturns() {
     }
 
     try {
-      let remainingCashToAllocate = actualCashNum;
-
-      for (let i = 0; i < selectedHawkerGroup.logs.length; i++) {
-        const log = selectedHawkerGroup.logs[i];
-        const isLast = i === selectedHawkerGroup.logs.length - 1;
-
-        const product = products.find(p => p.id === log.product_id);
-        const ret = returnsState[log.id]?.returned_qty || 0;
-        const dam = returnsState[log.id]?.damaged_qty || 0;
-        const sold = Math.max(0, log.dispatched_qty - ret - dam);
-        const unitPrice = product ? product.selling_price : 0;
-        const commRate = product ? product.commission_rate : 0;
-        const lineExpected = sold * (unitPrice - commRate);
-
-        let allocatedCash = 0;
-        if (isLast) {
-          allocatedCash = remainingCashToAllocate;
-        } else {
-          allocatedCash = Math.min(remainingCashToAllocate, lineExpected);
-          remainingCashToAllocate = Math.max(0, remainingCashToAllocate - allocatedCash);
-        }
-
-        await api.put(`/returns/${log.id}`, {
-          returned_qty: ret,
-          damaged_qty: dam,
-          remarks: remarks,
-          cash_collected: allocatedCash
-        });
-      }
+      await api.post('/settlements/', {
+        lines: selectedHawkerGroup.logs.map(log => ({
+          log_id: log.id,
+          returned_qty: returnsState[log.id]?.returned_qty || 0,
+          damaged_qty: returnsState[log.id]?.damaged_qty || 0
+        })),
+        remarks,
+        payments_paise: summary.split
+      });
 
       setSelectedHawkerGroup(null);
       fetchData();
@@ -568,7 +549,7 @@ export default function EveningReturns() {
                         <th style={{ padding: '0.6rem 0.5rem', textAlign: 'center', minWidth: '90px' }}>Returned (Good)</th>
                         <th style={{ padding: '0.6rem 0.5rem', textAlign: 'center', minWidth: '90px' }}>Damaged</th>
                         <th style={{ padding: '0.6rem 0.5rem', textAlign: 'center' }}>Sold</th>
-                        <th style={{ padding: '0.6rem 0.5rem', textAlign: 'right' }}>Expected Cash</th>
+                        <th style={{ padding: '0.6rem 0.5rem', textAlign: 'right' }}>Expected amount</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -663,65 +644,36 @@ export default function EveningReturns() {
 
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.85rem', paddingTop: '0.75rem', borderTop: '1px dashed var(--border-color)' }}>
                     <div>
-                      <div style={{ fontWeight: 600, fontSize: '0.95rem' }}>Today's Expected Cash to Collect:</div>
+                      <div style={{ fontWeight: 600, fontSize: '0.95rem' }}>New bill</div>
                       <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Calculated from today's returns & sold quantities</div>
                     </div>
                     <strong style={{ fontSize: '1.25rem', color: 'var(--warning-color)' }}>₹{totalExpectedCash.toFixed(2)}</strong>
                   </div>
                 </div>
 
-                {/* Remarks & Cash Inputs */}
-                <div className="grid-cols-2" style={{ display: 'grid', gap: '1rem' }}>
-                  <div className="form-group">
-                    <label>Remarks / Damage Notes</label>
-                    <input 
-                      type="text" 
-                      value={remarks} 
-                      onChange={e => setRemarks(e.target.value)} 
-                      placeholder="e.g. 2 units damaged during transit"
-                    />
-                  </div>
-
-                  <div className="form-group">
-                    <label style={{ fontWeight: 700, color: 'var(--text-primary)' }}>Actual Cash Collected (₹) *</label>
-                    <input 
-                      required 
-                      type="number" 
-                      step="0.01" 
-                      min="0"
-                      placeholder={`e.g. ${totalExpectedCash.toFixed(2)}`}
-                      value={cashCollected} 
-                      onChange={e => setCashCollected(e.target.value)} 
-                      style={{ fontWeight: 700, fontSize: '1.05rem', backgroundColor: '#FFFFFF' }}
-                    />
-                  </div>
+                <label className="form-group">Remarks / Damage Notes
+                  <input value={remarks} onChange={e => setRemarks(e.target.value)} />
+                </label>
+                <h4>Payment methods (₹)</h4>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(145px,1fr))', gap: '1rem' }}>
+                  {Object.entries(methods).map(([key, label]) => (
+                    <label key={key} className="form-group">{label}
+                      <input type="number" min="0" max="10000000000" step="0.01" placeholder="0.00"
+                        required={key === 'cash' && !Object.values(payments).some(Boolean)}
+                        value={payments[key] ?? ''}
+                        onChange={e => setPayments({ ...payments, [key]: e.target.value })} />
+                    </label>
+                  ))}
                 </div>
-                
-                {/* Balance Warning Alert */}
-                {cashCollected !== '' && outstandingBalance !== 0 && (
-                  <div style={{ 
-                    padding: '0.75rem 1rem', 
-                    background: outstandingBalance > 0 ? 'var(--danger-bg)' : 'var(--success-bg)', 
-                    border: `1px solid ${outstandingBalance > 0 ? 'var(--danger-color)' : 'var(--success-color)'}`, 
-                    borderRadius: '10px', 
-                    marginTop: '0.5rem', 
-                    display: 'flex', 
-                    alignItems: 'center', 
-                    gap: '0.75rem' 
-                  }}>
-                    <AlertTriangle color={outstandingBalance > 0 ? 'var(--danger-color)' : 'var(--success-color)'} size={20} />
-                    <div style={{ fontSize: '0.85rem' }}>
-                      <div style={{ color: outstandingBalance > 0 ? 'var(--danger-color)' : 'var(--success-color)', fontWeight: 'bold' }}>
-                        {outstandingBalance > 0 ? 'Outstanding Balance Warning' : 'Overpayment / Credit Alert'}
-                      </div>
-                      <div>
-                        {outstandingBalance > 0 
-                          ? `Cash received is short by ₹${outstandingBalance.toFixed(2)} (will be deducted from Hawker account balance).`
-                          : `Cash received exceeds expected by ₹${Math.abs(outstandingBalance).toFixed(2)} (added as Hawker account credit).`}
-                      </div>
-                    </div>
-                  </div>
-                )}
+                <small>Leave unused methods blank. For an unpaid bill, enter 0.</small>
+                <div aria-live="polite" style={{ marginTop: '1rem', lineHeight: 1.8 }}>
+                  <div>Previous {summary.previous < 0 ? 'credit' : 'due'} ₹{Math.abs(summary.previous).toFixed(2)}</div>
+                  <div>Total bill ₹{summary.bill.toFixed(2)}</div>
+                  <div>Total paid ₹{summary.paid.toFixed(2)}</div>
+                  <strong style={{ color: summary.due > 0 ? 'var(--danger-color)' : 'var(--success-color)' }}>
+                    {summary.due < 0 ? 'Credit' : 'Balance due'} ₹{Math.abs(summary.due).toFixed(2)}
+                  </strong>
+                </div>
 
                 <button type="submit" className="btn btn-success" style={{ width: '100%', marginTop: '1.25rem', padding: '0.85rem', fontSize: '1rem', fontWeight: 800 }}>
                   <CheckSquare size={18} /> Complete Settlement & Update Inventory for All Products
@@ -895,11 +847,11 @@ export default function EveningReturns() {
               <div style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--success-color)' }}>{logStats.sold}</div>
             </div>
             <div style={{ background: '#FFFFFF', padding: '0.85rem', borderRadius: '12px', border: '1px solid var(--border-color)' }}>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: 600 }}>Expected Cash</div>
+              <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: 600 }}>Expected amount</div>
               <div style={{ fontSize: '1.1rem', fontWeight: 800, color: 'var(--warning-color)' }}>₹{logStats.expectedCash.toFixed(2)}</div>
             </div>
             <div style={{ background: '#FFFFFF', padding: '0.85rem', borderRadius: '12px', border: '1px solid var(--border-color)' }}>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: 600 }}>Cash Collected</div>
+              <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontWeight: 600 }}>Total paid</div>
               <div style={{ fontSize: '1.1rem', fontWeight: 800, color: 'var(--success-color)' }}>₹{logStats.cashCollected.toFixed(2)}</div>
             </div>
             <div style={{ background: '#FFFFFF', padding: '0.85rem', borderRadius: '12px', border: '1px solid var(--border-color)' }}>
@@ -925,7 +877,7 @@ export default function EveningReturns() {
                   <th style={{ textAlign: 'center' }}>Sold</th>
                   <th style={{ textAlign: 'right' }}>Price</th>
                   <th style={{ textAlign: 'right' }}>Expected Payment</th>
-                  <th style={{ textAlign: 'right' }}>Cash Collected</th>
+                  <th style={{ textAlign: 'right' }}>Total paid</th>
                   <th style={{ textAlign: 'right' }}>Unsettled Balance</th>
                   <th style={{ textAlign: 'center' }}>Status</th>
                 </tr>
@@ -971,6 +923,9 @@ export default function EveningReturns() {
                       </td>
                       <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--success-color)' }}>
                         {isSettled ? `₹${log.cash_collected.toFixed(2)}` : '-'}
+                        {Object.entries(log.payment_split || {}).map(([method, amount]) => (
+                          <div key={method}><small>{methods[method]} ₹{(amount / 100).toFixed(2)}</small></div>
+                        ))}
                       </td>
                       <td style={{ textAlign: 'right', fontWeight: 800, color: (log.outstanding_amount || 0) > 0 ? 'var(--coral-red)' : 'var(--success-color)' }}>
                         ₹{Math.abs(log.outstanding_amount || 0).toFixed(2)}
